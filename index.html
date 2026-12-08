@@ -1,0 +1,458 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07090f">
+<title>Air Strings — gesture synth</title>
+<style>
+:root{--bg:#07090f;--card:#10141f;--line:#222a3b;--txt:#e6ebf5;--dim:#8b95ab;--g:#39ff88;--r:#ff3b5c;--y:#ffd23f}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{display:flex;align-items:center;gap:10px;padding:12px 16px;position:sticky;top:0;background:rgba(7,9,15,.92);backdrop-filter:blur(6px);z-index:5;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:22px;letter-spacing:.5px}h1 b{color:var(--g)}
+#beat{width:14px;height:14px;border-radius:50%;background:#1b2232;margin-left:auto;transition:background .08s}
+#beat.on{background:var(--r);box-shadow:0 0 12px var(--r)}
+main{display:grid;gap:12px;padding:12px;max-width:1200px;margin:0 auto}
+@media(min-width:900px){main{grid-template-columns:1.4fr 1fr}#stage{grid-row:span 4}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+h2{margin:0 0 10px;font-size:15px;text-transform:uppercase;letter-spacing:1.5px;color:var(--dim)}
+.stagewrap{position:relative;border-radius:10px;overflow:hidden;background:#000}
+canvas{display:block;width:100%;height:auto;touch-action:none}
+#startBtn{position:absolute;inset:0;border:0;background:rgba(7,9,15,.82);color:var(--txt);font-size:24px;font-weight:700;cursor:pointer;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px}
+#startBtn small{font-size:14px;font-weight:400;color:var(--dim)}
+#video{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:10px}
+.readout{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:14px;color:var(--dim)}
+.readout b{color:var(--txt);font-variant-numeric:tabular-nums}
+.hint,.note{font-size:13px;color:var(--dim);margin:8px 0 0}
+button,select{font:inherit;color:var(--txt);background:#1a2131;border:1px solid #2e3850;border-radius:10px;min-height:48px;padding:0 16px;cursor:pointer}
+button:active{transform:scale(.97)}
+button.big{font-weight:700;font-size:18px;flex:1}
+button.on{background:var(--g);color:#04120a;border-color:var(--g)}
+button.rec.on{background:var(--r);border-color:var(--r);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+select{width:100%}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.ctl label{display:flex;justify-content:space-between;font-size:13px;color:var(--dim)}
+.ctl label output{color:var(--txt);font-variant-numeric:tabular-nums}
+.full{grid-column:1/-1}
+.chk{display:flex;align-items:center;gap:10px;min-height:48px;font-size:15px}
+.chk input{width:26px;height:26px;accent-color:var(--g)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:40px;background:transparent;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:6px;background:#263042;border-radius:3px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;height:28px;margin-top:-11px;border-radius:50%;background:var(--g);border:3px solid #0b0f18}
+input[type=range]::-moz-range-track{height:6px;background:#263042;border-radius:3px}
+input[type=range]::-moz-range-thumb{width:24px;height:24px;border-radius:50%;background:var(--g);border:3px solid #0b0f18}
+#midiStatus,#recStatus{font-size:13px;color:var(--dim)}
+details summary{cursor:pointer;font-weight:700;min-height:32px}
+details ol{padding-left:20px;font-size:14px;color:#c3cbdc}details li{margin:4px 0}
+</style>
+<!-- MediaPipe Hands (CDN). If it fails to load, the app falls back to touch mode. -->
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+<header><h1>Air <b>Strings</b></h1><span id="beat" title="beat"></span></header>
+<main>
+<section id="stage" class="card">
+  <h2>Stage</h2>
+  <div class="stagewrap">
+    <canvas id="cv" width="640" height="480" aria-label="Strings stage: pinch in the air or touch and drag to play"></canvas>
+    <button id="startBtn">▶ Tap to start<small>sound + camera (touch works without camera)</small></button>
+    <video id="video" playsinline muted></video>
+  </div>
+  <div class="row"><button id="camBtn">📷 Camera</button><span id="camStatus" class="note">Camera off</span></div>
+  <div class="readout">
+    <span>Note <b id="rNote">–</b></span><span>Bend <b id="rBend">0</b></span>
+    <span>Open <b id="rOpen">100%</b></span><span>Input <b id="rSrc">–</b></span>
+  </div>
+  <p class="hint">✋ <b>Pinch</b> thumb+index = play · <b>hand height</b> = pitch (snaps to scale) · <b>spread index/middle</b> = bend up · <b>open/close hand</b> = filter + volume.<br>👆 No camera? <b>Touch &amp; drag the strings</b>: up/down = pitch, slide sideways = bend + brightness.</p>
+</section>
+
+<section class="card">
+  <h2>Transport</h2>
+  <div class="row" style="margin-top:0"><button id="playBtn" class="big">▶ Play</button><button id="tapBtn" class="big">Tap tempo</button></div>
+  <div class="grid" style="margin-top:10px">
+    <div class="ctl full"><label>BPM <output id="bpmOut">120</output></label><input type="range" id="bpm" min="60" max="180" value="120"></div>
+    <div class="ctl"><label>Key</label><select id="key"></select></div>
+    <div class="ctl"><label>Scale</label><select id="scale">
+      <option value="minor">Minor</option><option value="major">Major</option>
+      <option value="pentMinor">Pentatonic minor</option><option value="pentMajor">Pentatonic major</option></select></div>
+    <label class="chk"><input type="checkbox" id="drums" checked> Drum pulse</label>
+    <div class="ctl"><label>Backing <output id="mixOut">60</output></label><input type="range" id="mix" min="0" max="100" value="60"></div>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Sound</h2>
+  <div class="ctl"><label>Oscillator</label><select id="osc">
+    <option value="sawtooth">Sawtooth</option><option value="square">Square</option><option value="triangle">Triangle</option>
+    <option value="sine">Sine</option><option value="supersaw">Supersaw (5× detuned)</option></select></div>
+  <div class="grid" id="sliders" style="margin-top:10px"></div>
+</section>
+
+<section class="card">
+  <h2>Export</h2>
+  <div class="row" style="margin-top:0"><button id="midiBtn" class="big">🎹 Connect MIDI</button></div>
+  <div class="ctl" style="margin-top:8px"><label>MIDI output</label><select id="midiSel" disabled><option>—</option></select></div>
+  <p id="midiStatus">Web MIDI works in Chrome desktop &amp; Chrome Android → Ableton, FL Studio, Logic, Bitwig… Sends note on/off, pitch bend, CC1 (mod wheel = hand openness) on channel 1.</p>
+  <div class="row"><button id="recBtn" class="big rec">● Record</button></div>
+  <div class="row"><button id="wavBtn" class="big" disabled>⬇ WAV</button><button id="midBtn" class="big" disabled>⬇ .MID</button></div>
+  <p id="recStatus">Record captures the full mix as audio (.wav) and your lead notes as a Standard MIDI File (.mid).</p>
+</section>
+
+<section class="card">
+  <details><summary>Use in Ableton / FL Studio</summary>
+  <p class="note"><b>Live MIDI (Chrome)</b></p>
+  <ol>
+    <li>Create a virtual MIDI port: Mac → Audio MIDI Setup → IAC Driver → "Device is online". Windows → install loopMIDI and add a port. Android → USB-MIDI cable to a computer/synth.</li>
+    <li>Ableton: Preferences → Link/Tempo/MIDI → turn on <b>Track</b> for that port's input. FL: Options → MIDI settings → enable the port.</li>
+    <li>Here: tap <b>Connect MIDI</b>, allow access, pick the port. Arm a MIDI track with a synth and set Monitor to In.</li>
+    <li>Set the synth's pitch-bend range to match <b>Bend range</b> below for accurate bends. Map CC1 to a filter for hand open/close.</li>
+  </ol>
+  <p class="note"><b>Files</b></p>
+  <ol>
+    <li>Set the same BPM in your DAW, hit <b>Record</b>, play, hit it again to stop.</li>
+    <li><b>⬇ .MID</b> → drag the file onto a MIDI track (notes land on the beat grid at the recorded tempo).</li>
+    <li><b>⬇ WAV</b> → drag into an audio track or Simpler/Sampler as a sample.</li>
+  </ol></details>
+</section>
+</main>
+
+<!-- core: pure logic (no DOM) — unit-tested by test.mjs -->
+<script id="core">
+const SCALES={minor:[0,2,3,5,7,8,10],major:[0,2,4,5,7,9,11],pentMinor:[0,3,5,7,10],pentMajor:[0,2,4,7,9]};
+const PARENT={minor:'minor',major:'major',pentMinor:'minor',pentMajor:'major'};
+const PROG={minor:[0,5,2,6],major:[0,4,5,3]}; // i-VI-III-VII / I-V-vi-IV
+const NAMES=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+const mtof=m=>440*Math.pow(2,(m-69)/12);
+const noteName=m=>NAMES[m%12]+(Math.floor(m/12)-1);
+function scaleNote(root,scale,i){const s=SCALES[scale],n=s.length;return root+12*Math.floor(i/n)+s[((i%n)+n)%n];}
+function chordTones(root,parent,deg){const s=SCALES[parent];return [0,2,4].map(k=>root+s[(deg+k)%7]+(deg+k>=7?12:0));}
+// One bar of 16 steps: bass (8ths, random octave/fifth), arp (16ths, random up/down/random mode), pad (triad).
+function genBar(bar,root,scale,rnd=Math.random){
+  const par=PARENT[scale],ch=chordTones(root,par,PROG[par][bar%4]);
+  const bass=Array(16).fill(null);
+  for(let i=0;i<16;i+=2)if(i===0||rnd()<.75)bass[i]=ch[0]-12+(rnd()<.2?12:0)+(rnd()<.15?ch[2]-ch[0]:0);
+  const tones=[...ch,ch[0]+12],mode=Math.floor(rnd()*3);
+  const arp=Array.from({length:16},(_,i)=>rnd()<.12?null:24+(mode===0?tones[i%4]:mode===1?tones[3-i%4]:tones[Math.floor(rnd()*4)]));
+  return {bass,arp,pad:ch.map(n=>n+12)};
+}
+function vlq(n){const b=[n&0x7f];while((n>>>=7))b.unshift((n&0x7f)|0x80);return b;}
+// Standard MIDI File, format 0, one track. events: [{t:seconds,on:bool,note,vel}]
+function buildMidi(events,bpm,ppq=480){
+  const ev=events.slice().sort((a,b)=>a.t-b.t||(a.on-b.on)); // note-offs before note-ons at equal time
+  const tempo=Math.round(6e7/bpm);
+  const trk=[0,0xFF,0x51,3,tempo>>16&255,tempo>>8&255,tempo&255, 0,0xFF,0x58,4,4,2,24,8];
+  let last=0;
+  for(const e of ev){
+    const tick=Math.max(last,Math.round(Math.max(0,e.t)*bpm/60*ppq));
+    trk.push(...vlq(tick-last),e.on?0x90:0x80,e.note&127,e.on?clamp(e.vel|0,1,127):64);last=tick;
+  }
+  trk.push(0,0xFF,0x2F,0);
+  const L=trk.length;
+  return new Uint8Array([0x4D,0x54,0x68,0x64,0,0,0,6,0,0,0,1,ppq>>8,ppq&255,0x4D,0x54,0x72,0x6B,L>>>24&255,L>>16&255,L>>8&255,L&255,...trk]);
+}
+// 16-bit stereo PCM WAV from arrays of Float32Array chunks
+function encodeWav(Ls,Rs,sr){
+  const n=Ls.reduce((a,c)=>a+c.length,0),buf=new ArrayBuffer(44+n*4),v=new DataView(buf);
+  const w=(o,s)=>{for(let i=0;i<s.length;i++)v.setUint8(o+i,s.charCodeAt(i));};
+  w(0,'RIFF');v.setUint32(4,36+n*4,true);w(8,'WAVE');w(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,2,true);
+  v.setUint32(24,sr,true);v.setUint32(28,sr*4,true);v.setUint16(32,4,true);v.setUint16(34,16,true);w(36,'data');v.setUint32(40,n*4,true);
+  let o=44;
+  for(let c=0;c<Ls.length;c++){const L=Ls[c],R=Rs[c];for(let i=0;i<L.length;i++){v.setInt16(o,clamp(L[i],-1,1)*32767,true);v.setInt16(o+2,clamp(R[i],-1,1)*32767,true);o+=4;}}
+  return buf;
+}
+// Gesture features from 21 landmarks in pixel space (ratios are scale-invariant).
+function handFeatures(lm){
+  const d=(a,b)=>Math.hypot(lm[a].x-lm[b].x,lm[a].y-lm[b].y),palm=d(0,9)||1e-3;
+  const reach=[8,12,16,20].reduce((s,i)=>s+d(0,i),0)/4/palm; // ~1.0 fist .. ~1.9 open
+  const spread=d(8,12)/palm;
+  return {pinch:d(4,8)/palm,open:clamp((reach-1.05)/0.8,0,1),bend:spread<0.45?0:clamp((spread-0.45)/0.45,0,1),
+    px:(lm[4].x+lm[8].x)/2,py:(lm[4].y+lm[8].y)/2};
+}
+</script>
+
+<script>
+const $=id=>document.getElementById(id);
+const cv=$('cv'),g2=cv.getContext('2d'),video=$('video');
+const MP='https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240';
+const HAND_LINKS=[[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const TIPS=[4,8,12,16,20];
+const S={bpm:120,key:9,scale:'minor',drums:true,mix:60,osc:'sawtooth'};
+const SLIDERS=[ // id,label,min,max,step,default,unit,map
+  ['bendRange','Bend range',1,12,1,2,'st'],
+  ['cutoff','Filter cutoff',0,100,1,70,'Hz',v=>Math.round(100*Math.pow(120,v/100))],
+  ['res','Resonance',0.5,20,0.5,5,''],
+  ['vib','Vibrato',0,60,1,8,'¢'],
+  ['glide','Glide',0,400,5,40,'ms'],
+  ['att','Attack',1,800,1,8,'ms'],
+  ['rel','Release',20,2500,10,350,'ms'],
+  ['delay','Delay',0,100,1,25,'%'],
+  ['reverb','Reverb',0,100,1,30,'%'],
+  ['dist','Distortion',0,100,1,10,'%'],
+  ['vol','Lead volume',0,100,1,75,'%'],
+];
+const G={open:1,bend:0,note:null,idx:null,pinch:false,src:null,touch:null};
+let ac=null,N={},lead={oscs:[],onT:0,freq:0},noiseBuf,midiOut=null,lastPb=-1,lastCc=-1;
+let hands=null,stream=null,handsPx=[],tracking=false;
+let playing=false,timer=0,nextT=0,step=0,bar=0,pat=null;
+let rec=false,recL=[],recR=[],recStart=0,recEvents=[],recBpm=120,wavBlob=null,midBlob=null;
+const plucks={};
+
+/* ---------- UI wiring ---------- */
+NAMES.forEach((n,i)=>$('key').add(new Option(n,i)));$('key').value=S.key;
+$('sliders').innerHTML=SLIDERS.map(([id,lab,mn,mx,st,df])=>`<div class="ctl"><label for="${id}">${lab} <output id="${id}Out"></output></label><input type="range" id="${id}" min="${mn}" max="${mx}" step="${st}" value="${df}"></div>`).join('');
+function readSlider([id,,,,,,unit,map]){const v=+$(id).value;S[id]=map?map(v):v;$(id+'Out').textContent=S[id]+unit;}
+SLIDERS.forEach(sp=>{readSlider(sp);$(sp[0]).addEventListener('input',()=>{readSlider(sp);applyParams();});});
+$('bpm').oninput=()=>setBpm(+$('bpm').value);
+$('mix').oninput=()=>{S.mix=+$('mix').value;$('mixOut').textContent=S.mix;applyParams();};
+$('key').onchange=()=>S.key=+$('key').value;
+$('scale').onchange=()=>S.scale=$('scale').value;
+$('drums').onchange=()=>S.drums=$('drums').checked;
+$('osc').onchange=()=>{S.osc=$('osc').value;if(ac)buildLead();};
+function setBpm(b){S.bpm=clamp(Math.round(b),60,180);$('bpm').value=S.bpm;$('bpmOut').textContent=S.bpm;applyParams();}
+let taps=[];
+$('tapBtn').onclick=()=>{const t=performance.now();taps=taps.filter(x=>t-x<2500);taps.push(t);
+  if(taps.length>1)setBpm(60000*(taps.length-1)/(t-taps[0]));};
+
+/* ---------- audio graph ---------- */
+function initAudio(){
+  if(ac)return;
+  ac=new (window.AudioContext||window.webkitAudioContext)();
+  const gain=v=>{const n=ac.createGain();n.gain.value=v;return n;};
+  N.comp=ac.createDynamicsCompressor();N.comp.threshold.value=-10;N.comp.connect(ac.destination);
+  N.master=gain(0.8);N.master.connect(N.comp);
+  N.back=gain(0.6);N.back.connect(N.master);
+  // lead: oscs -> filter -> env -> expr(gesture vol) -> shaper -> leadOut
+  N.filter=ac.createBiquadFilter();N.filter.type='lowpass';
+  N.env=gain(0);N.expr=gain(0.7);N.shaper=ac.createWaveShaper();N.leadOut=gain(0.5);
+  N.filter.connect(N.env).connect(N.expr).connect(N.shaper).connect(N.leadOut).connect(N.master);
+  N.lfo=ac.createOscillator();N.lfo.frequency.value=5.5;N.lfoG=gain(0);N.lfo.connect(N.lfoG);N.lfo.start();
+  // dotted-8th delay
+  N.delay=ac.createDelay(2);N.dfb=gain(0.35);N.dwet=gain(0);
+  N.leadOut.connect(N.delay);N.delay.connect(N.dfb).connect(N.delay);N.delay.connect(N.dwet).connect(N.master);
+  // reverb: generated noise impulse (no external files)
+  N.conv=ac.createConvolver();const len=ac.sampleRate*2.5,ir=ac.createBuffer(2,len,ac.sampleRate);
+  for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,3);}
+  N.conv.buffer=ir;N.rwet=gain(0);
+  N.leadOut.connect(N.conv);const bs=gain(0.4);N.back.connect(bs).connect(N.conv);N.conv.connect(N.rwet).connect(N.master);
+  noiseBuf=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);noiseBuf.getChannelData(0).forEach((_,i,a)=>a[i]=Math.random()*2-1);
+  // recorder tap -> WAV. shortcut: ScriptProcessor is deprecated but universal; move to AudioWorklet if Chrome drops it.
+  N.proc=ac.createScriptProcessor(4096,2,2);N.comp.connect(N.proc);N.proc.connect(gain(0)).connect(ac.destination);
+  N.proc.onaudioprocess=e=>{if(!rec)return;recL.push(new Float32Array(e.inputBuffer.getChannelData(0)));recR.push(new Float32Array(e.inputBuffer.getChannelData(1)));};
+  buildLead();applyParams();
+}
+function buildLead(){
+  lead.oscs.forEach(o=>{o.stop();o.disconnect();});
+  const spreads=S.osc==='supersaw'?[-28,-12,0,12,28]:[0];
+  lead.oscs=spreads.map(sp=>{
+    const o=ac.createOscillator(),g=ac.createGain();
+    o.type=S.osc==='supersaw'?'sawtooth':S.osc;o.frequency.value=lead.freq||220;o._sp=sp;o.detune.value=sp+G.bend*S.bendRange*100;
+    g.gain.value=1/Math.sqrt(spreads.length);N.lfoG.connect(o.detune);o.connect(g).connect(N.filter);o.start();return o;
+  });
+}
+let lastDist=-1;
+function applyParams(){
+  if(!ac)return;const t=ac.currentTime;
+  N.filter.Q.setTargetAtTime(S.res,t,.02);N.lfoG.gain.setTargetAtTime(S.vib,t,.02);
+  N.delay.delayTime.setTargetAtTime(60/S.bpm*.75,t,.05);N.dwet.gain.setTargetAtTime(S.delay/100*.6,t,.02);
+  N.rwet.gain.setTargetAtTime(S.reverb/100*.9,t,.02);N.back.gain.setTargetAtTime(S.mix/100,t,.02);
+  if(S.dist!==lastDist){lastDist=S.dist;const k=S.dist/2,c=new Float32Array(1024);
+    for(let i=0;i<1024;i++){const x=i/511.5-1;c[i]=(1+k)*x/(1+k*Math.abs(x));}N.shaper.curve=c;}
+  updateMod();
+}
+// gesture -> real-time bend/filter/volume (+ MIDI pitch bend & CC1)
+function updateMod(){
+  $('rBend').textContent=(G.bend>=0?'+':'')+(G.bend*S.bendRange).toFixed(1)+'st';
+  $('rOpen').textContent=Math.round(G.open*100)+'%';
+  if(!ac)return;const t=ac.currentTime;
+  N.filter.frequency.setTargetAtTime(clamp(S.cutoff*Math.pow(2,4*(G.open-.5)),40,18000),t,.03);
+  N.expr.gain.setTargetAtTime(S.vol/100*(.35+.65*G.open),t,.03);
+  lead.oscs.forEach(o=>o.detune.setTargetAtTime(o._sp+G.bend*S.bendRange*100,t,.02));
+  const pb=clamp(Math.round(8192+G.bend*8191),0,16383),cc=Math.round(G.open*127);
+  if(pb!==lastPb){lastPb=pb;midiSend([0xE0,pb&127,pb>>7]);}
+  if(cc!==lastCc){lastCc=cc;midiSend([0xB0,1,cc]);}
+}
+function hold(p,t){if(p.cancelAndHoldAtTime)p.cancelAndHoldAtTime(t);else{p.cancelScheduledValues(t);p.setValueAtTime(p.value,t);}}
+function leadOn(m,t){
+  t=Math.max(t,ac.currentTime);const f=mtof(m),legato=G.note!=null;
+  lead.oscs.forEach(o=>{hold(o.frequency,t);S.glide>0&&lead.freq?o.frequency.setTargetAtTime(f,t,S.glide/3000):o.frequency.setValueAtTime(f,t);});
+  lead.freq=f;
+  if(!legato){lead.onT=t;hold(N.env.gain,t);N.env.gain.linearRampToValueAtTime(1,t+S.att/1000);}
+  else midiNote(false,G.note,t);
+  midiNote(true,m,t);G.note=m;$('rNote').textContent=noteName(m);
+}
+function leadOff(){
+  if(G.note==null)return;const t=Math.max(ac.currentTime,lead.onT+.06);
+  hold(N.env.gain,t);N.env.gain.setTargetAtTime(0,t,S.rel/4000);
+  midiNote(false,G.note,t);G.note=null;$('rNote').textContent='–';
+}
+// next 16th-note grid point when the transport runs, so plucks land on the beat
+function quantT(){
+  const now=ac.currentTime;if(!playing)return now;
+  const sd=60/S.bpm/4;let c=nextT;while(c-sd>=now-.01)c-=sd;return c;
+}
+const nStrings=()=>SCALES[S.scale].length*2+1;
+const noteFor=i=>scaleNote((S.key>4?48:60)+S.key,S.scale,i); // lead root stays near C4
+function pickIdx(pos){const n=nStrings(),p=clamp(pos,0,.999)*n;
+  if(G.idx!=null&&G.idx<n&&p>G.idx-.25&&p<G.idx+1.25)return G.idx;return Math.floor(p);}
+function play(idx,t){G.idx=idx;plucks[idx]=performance.now();leadOn(noteFor(idx),t);}
+
+/* ---------- auto backing ---------- */
+function tone(dest,type,m,t,dur,vol,cut,att=.005,det=0){
+  const o=ac.createOscillator(),f=ac.createBiquadFilter(),g=ac.createGain();
+  o.type=type;o.frequency.value=mtof(m);o.detune.value=det;f.frequency.value=cut;
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(vol,t+att);g.gain.setTargetAtTime(0,t+dur,dur*.15+.03);
+  o.connect(f).connect(g).connect(dest);o.start(t);o.stop(t+dur+1.2);
+}
+function drum(kind,t){
+  const g=ac.createGain();g.connect(N.back);
+  if(kind==='k'){const o=ac.createOscillator();o.frequency.setValueAtTime(150,t);o.frequency.exponentialRampToValueAtTime(40,t+.15);
+    g.gain.setValueAtTime(.9,t);g.gain.exponentialRampToValueAtTime(.001,t+.3);o.connect(g);o.start(t);o.stop(t+.35);return;}
+  const n=ac.createBufferSource(),f=ac.createBiquadFilter(),h=kind==='h',d=h?.05:.18;
+  n.buffer=noiseBuf;f.type='highpass';f.frequency.value=h?7000:1500;
+  g.gain.setValueAtTime(h?.12:.35,t);g.gain.exponentialRampToValueAtTime(.001,t+d);n.connect(f).connect(g);n.start(t);n.stop(t+d+.05);
+}
+function playStep(s,t,sd){
+  if(s===0)pat=genBar(bar,48+S.key,S.scale);
+  if(pat.bass[s]!=null)tone(N.back,'sawtooth',pat.bass[s],t,sd*1.8,.3,600);
+  if(pat.arp[s]!=null)tone(N.back,'square',pat.arp[s],t,sd*.8,.05,2200);
+  if(s===0)pat.pad.forEach(m=>{tone(N.back,'sawtooth',m,t,sd*15,.035,1100,.4,-8);tone(N.back,'sawtooth',m,t,sd*15,.035,1100,.4,8);});
+  if(S.drums){if(s%4===0)drum('k',t);if(s%8===4)drum('s',t);if(s%4===2)drum('h',t);}
+  if(s%4===0)setTimeout(()=>{$('beat').classList.add('on');setTimeout(()=>$('beat').classList.remove('on'),90);},Math.max(0,(t-ac.currentTime)*1000));
+}
+function sched(){const sd=60/S.bpm/4;while(nextT<ac.currentTime+.12){playStep(step,nextT,sd);nextT+=sd;if(++step===16){step=0;bar++;}}}
+function togglePlay(){
+  initAudio();ac.resume();playing=!playing;
+  if(playing){step=0;bar=0;nextT=ac.currentTime+.06;timer=setInterval(sched,25);}else clearInterval(timer);
+  $('playBtn').textContent=playing?'■ Stop':'▶ Play';$('playBtn').classList.toggle('on',playing);
+}
+$('playBtn').onclick=togglePlay;
+
+/* ---------- MIDI out + recording ---------- */
+function midiSend(bytes,t){if(!midiOut)return;try{midiOut.send(bytes,t==null?undefined:performance.now()+Math.max(0,t-ac.currentTime)*1000);}catch(e){$('midiStatus').textContent='MIDI send failed: '+e.message;}}
+function midiNote(on,m,t){midiSend([on?0x90:0x80,m,on?100:0],t);if(rec)recEvents.push({t:t-recStart,on,note:m,vel:100});}
+$('midiBtn').onclick=async()=>{
+  const st=$('midiStatus'),sel=$('midiSel');
+  if(!navigator.requestMIDIAccess){st.textContent='Web MIDI is not available in this browser — use Chrome (desktop or Android), or use ⬇ .MID below.';return;}
+  try{
+    const acc=await navigator.requestMIDIAccess();
+    const fill=()=>{const prev=sel.value;sel.innerHTML='';for(const o of acc.outputs.values())sel.add(new Option(o.name,o.id));
+      if(acc.outputs.has(prev))sel.value=prev;sel.disabled=!sel.options.length;midiOut=acc.outputs.get(sel.value)||null;
+      st.textContent=midiOut?'✅ Connected: '+midiOut.name+' (ch 1: notes, pitch bend, CC1)':'No MIDI outputs found. Create a virtual port (IAC / loopMIDI) and it will appear here.';
+      $('midiBtn').classList.toggle('on',!!midiOut);lastPb=lastCc=-1;};
+    fill();acc.onstatechange=fill;sel.onchange=fill;
+  }catch(e){st.textContent='MIDI access blocked: '+e.message;}
+};
+function dl(blob,name){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+const stamp=()=>new Date().toISOString().slice(0,19).replace(/[:T]/g,'-');
+$('recBtn').onclick=()=>{
+  initAudio();ac.resume();
+  if(!rec){recL=[];recR=[];recEvents=[];recStart=ac.currentTime;recBpm=S.bpm;rec=true;
+    if(G.note!=null)recEvents.push({t:0,on:true,note:G.note,vel:100});
+    $('recStatus').textContent='● Recording… tap again to stop.';}
+  else{if(G.note!=null)recEvents.push({t:ac.currentTime-recStart,on:false,note:G.note,vel:0});rec=false;
+    wavBlob=new Blob([encodeWav(recL,recR,ac.sampleRate)],{type:'audio/wav'});
+    midBlob=new Blob([buildMidi(recEvents,recBpm)],{type:'audio/midi'});
+    const secs=recL.reduce((a,c)=>a+c.length,0)/ac.sampleRate,notes=recEvents.filter(e=>e.on).length;
+    $('recStatus').textContent=`Recorded ${secs.toFixed(1)}s audio, ${notes} lead notes @ ${recBpm} BPM. Download below.`;
+    $('wavBtn').disabled=false;$('midBtn').disabled=!notes;}
+  $('recBtn').textContent=rec?'■ Stop recording':'● Record';$('recBtn').classList.toggle('on',rec);
+};
+$('wavBtn').onclick=()=>wavBlob&&dl(wavBlob,`air-strings-${stamp()}.wav`);
+$('midBtn').onclick=()=>midBlob&&dl(midBlob,`air-strings-${recBpm}bpm-${stamp()}.mid`);
+
+/* ---------- camera + MediaPipe Hands ---------- */
+async function startCamera(){
+  const st=$('camStatus');
+  try{
+    if(!window.Hands)throw new Error('hand tracker failed to load (offline?)');
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('camera needs https or localhost');
+    st.textContent='Starting camera…';
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+    video.srcObject=stream;await video.play();
+    cv.width=video.videoWidth||640;cv.height=video.videoHeight||480;
+    if(!hands){hands=new Hands({locateFile:f=>`${MP}/${f}`});
+      hands.setOptions({maxNumHands:2,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.5});
+      hands.onResults(onHands);}
+    st.textContent='Loading hand model…';tracking=true;$('camBtn').classList.add('on');track();
+  }catch(e){stopCamera();st.textContent='Touch mode — '+(e.name==='NotAllowedError'?'camera permission denied':e.message);}
+}
+async function track(){
+  if(!tracking)return;
+  try{if(video.readyState>=2)await hands.send({image:video});}
+  catch(e){$('camStatus').textContent='Touch mode — tracker error: '+e.message;stopCamera();return;}
+  requestAnimationFrame(track);
+}
+function stopCamera(){tracking=false;handsPx=[];stream?.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;$('camBtn').classList.remove('on');}
+$('camBtn').onclick=()=>{if(tracking){stopCamera();$('camStatus').textContent='Camera off — touch mode';if(G.src==='hand')releaseHand();}else startCamera();};
+function releaseHand(){G.pinch=false;G.bend=0;G.src=null;if(ac)leadOff();updateMod();}
+function onHands(res){
+  if(!tracking)return;
+  const W=cv.width,H=cv.height;
+  handsPx=(res.multiHandLandmarks||[]).map(h=>h.map(p=>({x:(1-p.x)*W,y:p.y*H}))); // mirrored selfie view
+  $('camStatus').textContent=handsPx.length?`✋ ${handsPx.length} hand${handsPx.length>1?'s':''} tracked`:'Show your hand to the camera';
+  if(G.src==='touch')return;
+  if(!handsPx.length){if(G.src==='hand')releaseHand();return;}
+  const f=handFeatures(handsPx[0]);
+  G.open+=(f.open-G.open)*.4;G.bend+=(f.bend-G.bend)*.5;
+  const pinchNow=G.pinch?f.pinch<.45:f.pinch<.3,idx=pickIdx(1-f.py/H);
+  if(pinchNow&&!G.pinch){G.pinch=true;G.src='hand';play(idx,quantT());}
+  else if(pinchNow&&idx!==G.idx)play(idx,Math.max(ac.currentTime,lead.onT));
+  else if(!pinchNow&&G.pinch){G.pinch=false;G.src=null;leadOff();}
+  $('rSrc').textContent=G.pinch?'✋ pinch':'✋';
+  updateMod();
+}
+
+/* ---------- touch / mouse strings ---------- */
+let T=null;
+const pt=e=>{const r=cv.getBoundingClientRect();return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};};
+cv.addEventListener('pointerdown',e=>{
+  if(!ac||T)return;cv.setPointerCapture(e.pointerId);const p=pt(e);
+  if(G.src==='hand')releaseHand();
+  T={id:e.pointerId,x0:p.x};G.src='touch';G.touch=p;G.open=p.x;G.bend=0;G.idx=null;
+  updateMod();play(pickIdx(1-p.y),quantT());$('rSrc').textContent='👆 touch';
+});
+cv.addEventListener('pointermove',e=>{
+  if(!T||e.pointerId!==T.id)return;const p=pt(e);G.touch=p;G.open=p.x;G.bend=clamp((p.x-T.x0)*3,-1,1);
+  const idx=pickIdx(1-p.y);if(idx!==G.idx)play(idx,Math.max(ac.currentTime,lead.onT));updateMod();
+});
+const up=e=>{if(!T||e.pointerId!==T.id)return;T=null;G.touch=null;G.bend=0;G.src=null;leadOff();updateMod();$('rSrc').textContent='–';};
+cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
+
+/* ---------- render ---------- */
+function line(a,b,c,w){g2.strokeStyle=c;g2.lineWidth=w;g2.beginPath();g2.moveTo(a.x,a.y);g2.lineTo(b.x,b.y);g2.stroke();}
+function dot(p,r,c){g2.fillStyle=c;g2.beginPath();g2.arc(p.x,p.y,r,0,7);g2.fill();}
+function draw(){
+  requestAnimationFrame(draw);
+  const W=cv.width,H=cv.height,now=performance.now(),k=W/640;
+  if(tracking&&video.readyState>=2){g2.save();g2.translate(W,0);g2.scale(-1,1);g2.drawImage(video,0,0,W,H);g2.restore();g2.fillStyle='rgba(5,8,15,.45)';g2.fillRect(0,0,W,H);}
+  else{const gr=g2.createLinearGradient(0,0,0,H);gr.addColorStop(0,'#0c1222');gr.addColorStop(1,'#05070c');g2.fillStyle=gr;g2.fillRect(0,0,W,H);}
+  // strings = scale notes, top = high
+  const n=nStrings();g2.font=`${12*k}px system-ui`;g2.lineCap='round';
+  for(let i=0;i<n;i++){
+    const y=H*(1-(i+.5)/n),age=(now-(plucks[i]||-1e9))/1000,amp=G.note!=null&&G.idx===i?6*k:10*k*Math.exp(-age*5);
+    const active=G.note!=null&&G.idx===i;
+    g2.strokeStyle=active?'#ffd23f':i%SCALES[S.scale].length===0?'rgba(57,255,136,.45)':'rgba(160,175,210,.22)';g2.lineWidth=(active?3:1.5)*k;
+    g2.beginPath();for(let x=0;x<=W;x+=W/40){const yy=y+amp*Math.sin(x/W*Math.PI)*Math.sin(now/18+x*.05);x?g2.lineTo(x,yy):g2.moveTo(x,yy);}g2.stroke();
+    g2.fillStyle='rgba(200,210,235,.55)';g2.fillText(noteName(noteFor(i)),6*k,y-4*k);
+  }
+  // hand skeletons: green bones, red joints, red fingertip "strings", white strings between hands
+  handsPx.forEach(h=>{
+    HAND_LINKS.forEach(([a,b])=>line(h[a],h[b],'#39ff88',3*k));
+    for(let i=0;i<4;i++)line(h[TIPS[i]],h[TIPS[i+1]],'rgba(255,59,92,.9)',2*k);
+    line(h[4],h[8],G.pinch?'#ffd23f':'rgba(255,59,92,.9)',(G.pinch?5:2)*k);
+    h.forEach((p,i)=>dot(p,(TIPS.includes(i)?6:4)*k,'#ff3b5c'));
+  });
+  if(handsPx.length>1)TIPS.forEach(t=>line(handsPx[0][t],handsPx[1][t],'rgba(255,255,255,.75)',1.5*k));
+  if(handsPx.length){const f=handFeatures(handsPx[0]);dot({x:f.px,y:f.py},(G.pinch?14:8)*k,G.pinch?'rgba(255,210,63,.9)':'rgba(255,210,63,.35)');}
+  if(G.touch)dot({x:G.touch.x*W,y:G.touch.y*H},16*k,'rgba(255,210,63,.85)');
+}
+draw();
+
+$('startBtn').onclick=()=>{$('startBtn').remove();initAudio();ac.resume();if(!playing)togglePlay();startCamera();};
+</script>
+</body>
+</html>
