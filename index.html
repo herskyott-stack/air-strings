@@ -65,7 +65,7 @@ details ol{padding-left:20px;font-size:14px;color:#c3cbdc}details li{margin:4px 
     <span>Note <b id="rNote">–</b></span><span>Bend <b id="rBend">0</b></span>
     <span>Open <b id="rOpen">100%</b></span><span>Input <b id="rSrc">–</b></span><span>Track <b id="rTrk">–</b></span>
   </div>
-  <p class="hint" id="hintHarp">🎼 <b>Harp:</b> pinch thumb+index on <b>both hands</b> and pull apart to stretch a new string (longer = lower, snaps to the key), let go to keep it. <b>Swipe an index fingertip across a string</b> to pluck it (faster = louder). Up to 12 strings.<br>👆 Touch: <b>swipe across strings</b> to pluck · <b>drag in empty space</b> (crossing no string) to draw a new one.</p>
+  <p class="hint" id="hintHarp">🎼 <b>Harp:</b> pinch thumb+index on <b>both hands</b> and <b>keep holding</b> = a held, bowed note · <b>move hands apart/together</b> = the note glides (longer = lower) · <b>let go</b> = the string stays, snapped to the key. <b>Swipe an index fingertip across a string</b> to pluck it (faster = louder). Up to 12 strings.<br>👆 Touch: <b>swipe across strings</b> to pluck · <b>press-drag in empty space and keep holding</b> = held gliding note, lift = the string stays.</p>
   <p class="hint" id="hintLead" hidden>🎹 <b>Lead:</b> <b>pinch</b> thumb+index = play · <b>hand height</b> = pitch (snaps to scale) · <b>spread index/middle</b> = bend up · <b>open/close hand</b> = filter + volume.<br>👆 No camera? <b>Touch &amp; drag the strings</b>: up/down = pitch, slide sideways = bend + brightness.</p>
   <p class="note">Hand tracking: <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/hand_landmarker" style="color:var(--g)">MediaPipe Hand Landmarker</a> (Google, Apache-2.0), runs on this device. Camera frames never leave your device. No analytics.</p>
 </section>
@@ -96,10 +96,10 @@ details ol{padding-left:20px;font-size:14px;color:#c3cbdc}details li{margin:4px 
   <h2>Export</h2>
   <div class="row" style="margin-top:0"><button id="midiBtn" class="big">🎹 Connect MIDI</button></div>
   <div class="ctl" style="margin-top:8px"><label>MIDI output</label><select id="midiSel" disabled><option>—</option></select></div>
-  <p id="midiStatus">Web MIDI works in Chrome desktop &amp; Chrome Android → Ableton, FL Studio, Logic, Bitwig… Sends note on/off, pitch bend, CC1 (mod wheel = hand openness) on channel 1.</p>
+  <p id="midiStatus">Web MIDI works in Chrome desktop &amp; Chrome Android → Ableton, FL Studio, Logic, Bitwig… Sends note on/off, pitch bend, CC1 (mod wheel = hand openness) on channel 1. Held harp notes: channel 2, pitch bend ±24 semitones (set via RPN).</p>
   <div class="row"><button id="recBtn" class="big rec">● Record</button></div>
   <div class="row"><button id="wavBtn" class="big" disabled>⬇ WAV</button><button id="midBtn" class="big" disabled>⬇ .MID</button></div>
-  <p id="recStatus">Record captures the full mix as audio (.wav) and your notes (lead + harp plucks) as a Standard MIDI File (.mid).</p>
+  <p id="recStatus">Record captures the full mix as audio (.wav) and your notes (lead, harp plucks, held notes on ch 2 with pitch bend) as a Standard MIDI File (.mid).</p>
 </section>
 
 <section class="card">
@@ -141,15 +141,16 @@ function genBar(bar,root,scale,rnd=Math.random){
   return {bass,arp,pad:ch.map(n=>n+12)};
 }
 function vlq(n){const b=[n&0x7f];while((n>>>=7))b.unshift((n&0x7f)|0x80);return b;}
-// Standard MIDI File, format 0, one track. events: [{t:seconds,on:bool,note,vel}]
+// Standard MIDI File, format 0, one track. events: notes {t:seconds,on:bool,note,vel,ch?} and raw messages {t,msg:[status,d1,d2]} (CC, bend)
 function buildMidi(events,bpm,ppq=480){
-  const ev=events.slice().sort((a,b)=>a.t-b.t||(a.on-b.on)); // note-offs before note-ons at equal time
+  const rank=e=>e.msg?1:e.on?2:0; // at equal time: note-offs, then CC/bend, then note-ons
+  const ev=events.slice().sort((a,b)=>a.t-b.t||rank(a)-rank(b));
   const tempo=Math.round(6e7/bpm);
   const trk=[0,0xFF,0x51,3,tempo>>16&255,tempo>>8&255,tempo&255, 0,0xFF,0x58,4,4,2,24,8];
   let last=0;
   for(const e of ev){
     const tick=Math.max(last,Math.round(Math.max(0,e.t)*bpm/60*ppq));
-    trk.push(...vlq(tick-last),e.on?0x90:0x80,e.note&127,e.on?clamp(e.vel|0,1,127):64);last=tick;
+    trk.push(...vlq(tick-last),...(e.msg||[(e.on?0x90:0x80)|(e.ch&15),e.note&127,e.on?clamp(e.vel|0,1,127):64]));last=tick;
   }
   trk.push(0,0xFF,0x2F,0);
   const L=trk.length;
@@ -259,8 +260,10 @@ function initAudio(){
   if(ac)return;
   ac=new (window.AudioContext||window.webkitAudioContext)();
   const gain=v=>{const n=ac.createGain();n.gain.value=v;return n;};
-  N.comp=ac.createDynamicsCompressor();N.comp.threshold.value=-10;N.comp.connect(ac.destination);
-  N.master=gain(0.8);N.master.connect(N.comp);
+  // limiter-style bus: hard knee, high ratio, fast attack keeps transient peaks under 0 dBFS.
+  // The hard knee raises Chrome's auto makeup ~5 dB, so master drops 0.8 -> 0.45 to keep quiet parts (held note, plucks) at their old level.
+  N.comp=ac.createDynamicsCompressor();N.comp.threshold.value=-10;N.comp.knee.value=0;N.comp.ratio.value=20;N.comp.attack.value=.001;N.comp.release.value=.15;N.comp.connect(ac.destination);
+  N.master=gain(0.45);N.master.connect(N.comp);
   N.back=gain(0.6);N.back.connect(N.master);
   // lead: oscs -> filter -> env -> expr(gesture vol) -> shaper -> leadOut
   N.filter=ac.createBiquadFilter();N.filter.type='lowpass';
@@ -276,9 +279,12 @@ function initAudio(){
   N.conv.buffer=ir;N.rwet=gain(0);
   N.leadOut.connect(N.conv);const bs=gain(0.4);N.back.connect(bs).connect(N.conv);N.conv.connect(N.rwet).connect(N.master);
   noiseBuf=ac.createBuffer(1,ac.sampleRate,ac.sampleRate);noiseBuf.getChannelData(0).forEach((_,i,a)=>a[i]=Math.random()*2-1);
-  // harp: pluck voices + quiet draw-preview tone share the lead's delay/reverb send (leadOut) and the recorder
+  // harp: pluck voices + the held (draw) note share the lead's delay/reverb send (leadOut) and the recorder
   N.pluck=gain(0.75);N.pluck.connect(N.leadOut);
-  N.prev=ac.createOscillator();N.prev.type='triangle';N.prevG=gain(0);N.prev.connect(N.prevG).connect(N.leadOut);N.prev.start();
+  // held note = bowed string: two detuned saws + triangle fundamental -> pitch-tracking lowpass -> envelope; vibrato from the lead LFO
+  N.bowF=ac.createBiquadFilter();N.bowF.Q.value=.8;N.prevG=gain(0);N.bowF.connect(N.prevG).connect(N.leadOut);
+  N.bow=[['sawtooth',-7,.3],['sawtooth',7,.3],['triangle',0,.5]].map(([type,det,v])=>{const o=ac.createOscillator();
+    o.type=type;o.detune.value=det;N.lfoG.connect(o.detune);o.connect(gain(v)).connect(N.bowF);o.start();return o;});
   // recorder tap -> WAV. shortcut: ScriptProcessor is deprecated but universal; move to AudioWorklet if Chrome drops it.
   N.proc=ac.createScriptProcessor(4096,2,2);N.comp.connect(N.proc);N.proc.connect(gain(0)).connect(ac.destination);
   N.proc.onaudioprocess=e=>{if(!rec)return;recL.push(new Float32Array(e.inputBuffer.getChannelData(0)));recR.push(new Float32Array(e.inputBuffer.getChannelData(1)));};
@@ -299,7 +305,7 @@ function applyParams(){
   N.filter.Q.setTargetAtTime(S.res,t,.02);N.lfoG.gain.setTargetAtTime(S.vib,t,.02);
   N.delay.delayTime.setTargetAtTime(60/S.bpm*.75,t,.05);N.dwet.gain.setTargetAtTime(S.delay/100*.6,t,.02);
   N.rwet.gain.setTargetAtTime(S.reverb/100*.9,t,.02);N.back.gain.setTargetAtTime(S.mix/100,t,.02);
-  N.pluck.gain.setTargetAtTime(S.vol/100,t,.02);
+  N.pluck.gain.setTargetAtTime(S.vol/100,t,.02);if(held.on)N.prevG.gain.setTargetAtTime(holdLvl(),t,.05);
   if(S.dist!==lastDist){lastDist=S.dist;const k=S.dist/2,c=new Float32Array(1024);
     for(let i=0;i<1024;i++){const x=i/511.5-1;c[i]=(1+k)*x/(1+k*Math.abs(x));}N.shaper.curve=c;}
   updateMod();
@@ -374,18 +380,31 @@ function sweep(a,b,dt){
   for(const s of strings){const u=segHit(a,b,s.a,s.b);if(u>=0&&pluck(s,u,vel))hit++;}
   return hit;
 }
-// draw preview: quiet continuous glide (unsnapped), snapped on release
+// held note while drawing: sustains with no decay, glides continuously (unsnapped) with length; the string snaps on release
+const held={on:false,m:0,base:0,pb:-1,pbT:0},HOLD_BR=24,holdLvl=()=>.6*S.vol/100;
+// MIDI ch 2: RPN 0 sets bend range to ±24 st, note-on at the nearest semitone, then pitch bend follows the glide
+const holdPb=()=>clamp(Math.round(8192+(held.m-held.base)/HOLD_BR*8192),0,16383);
+const holdStartMsgs=()=>{const pb=holdPb();return [[101,0],[100,0],[6,HOLD_BR],[38,0],[101,127],[100,127]].map(([c,v])=>[0xB1,c,v]).concat([[0xE1,pb&127,pb>>7]]);};
 function preview(a,b){
   if(!ac)return;const t=ac.currentTime;
-  if(!a){N.prevG.gain.setTargetAtTime(0,t,.04);return;}
-  const p=lenToPos(nlen(a,b),nStrings()),i=Math.floor(p),m0=noteFor(i),m=m0+(noteFor(i+1)-m0)*(p-i);
-  N.prev.frequency.setTargetAtTime(mtof(m),t,.03);N.prevG.gain.setTargetAtTime(.05*S.vol/100,t,.05);
+  if(!a){if(held.on){held.on=false;hold(N.prevG.gain,t);N.prevG.gain.setTargetAtTime(0,t,.08);midiNote(false,held.base,t,0,1);}return;}
+  const p=lenToPos(nlen(a,b),nStrings()),i=Math.floor(p),m0=noteFor(i),m=m0+(noteFor(i+1)-m0)*(p-i),f=mtof(m);held.m=m;
+  if(!held.on){held.on=true;held.base=Math.round(m);held.pb=holdPb();held.pbT=performance.now();
+    N.bow.forEach(o=>{hold(o.frequency,t);o.frequency.setValueAtTime(f,t);}); // start on pitch, no swoop from the last note
+    hold(N.prevG.gain,t);N.prevG.gain.setTargetAtTime(holdLvl(),t,.06);
+    holdStartMsgs().forEach(b=>midiMsg(b,t));midiNote(true,held.base,t,100,1);}
+  else{N.bow.forEach(o=>o.frequency.setTargetAtTime(f,t,.03));
+    const pb=holdPb(),now=performance.now(); // shortcut: bend throttled to 50/s, the last <20 ms of motion before a still hold can be skipped
+    if(pb!==held.pb&&now-held.pbT>=20){held.pb=pb;held.pbT=now;midiMsg([0xE1,pb&127,pb>>7],t);}}
+  N.bowF.frequency.setTargetAtTime(Math.min(f*6+400,12000),t,.03);
+  const r=Math.round(m),c=Math.round((m-r)*100),txt=noteName(r)+(c?(c>0?' +':' ')+c+'¢':'');
+  if($('rNote').textContent!==txt)$('rNote').textContent=txt;
 }
 function flushHarpOffs(){for(const m in harpOffs){clearTimeout(harpOffs[m]);delete harpOffs[m];midiNote(false,+m,ac.currentTime);}}
 function setMode(m){
   mode=m;const harp=m==='harp';
   if(ac){if(G.src)releaseHand();flushHarpOffs();preview(null);}
-  handDraft=null;T=null;G.touch=null;
+  handDraft=null;clearTimeout(T?.gate);T=null;G.touch=null;
   $('modeBtn').textContent=harp?'🎼 Harp mode':'🎹 Lead mode';$('modeBtn').classList.toggle('on',harp);
   $('clearBtn').hidden=!harp;$('hintHarp').hidden=!harp;$('hintLead').hidden=harp;
 }
@@ -426,7 +445,8 @@ $('playBtn').onclick=togglePlay;
 
 /* ---------- MIDI out + recording ---------- */
 function midiSend(bytes,t){if(!midiOut)return;try{midiOut.send(bytes,t==null?undefined:performance.now()+Math.max(0,t-ac.currentTime)*1000);}catch(e){$('midiStatus').textContent='MIDI send failed: '+e.message;}}
-function midiNote(on,m,t,vel=100){midiSend([on?0x90:0x80,m,on?vel:0],t);if(rec)recEvents.push({t:t-recStart,on,note:m,vel});}
+function midiNote(on,m,t,vel=100,ch=0){midiSend([(on?0x90:0x80)|ch,m,on?vel:0],t);if(rec)recEvents.push({t:t-recStart,on,note:m,vel,ch});}
+function midiMsg(bytes,t){midiSend(bytes,t);if(rec)recEvents.push({t:t-recStart,msg:bytes});}
 $('midiBtn').onclick=async()=>{
   const st=$('midiStatus'),sel=$('midiSel');
   if(!navigator.requestMIDIAccess){st.textContent='Web MIDI is not available in this browser — use Chrome (desktop or Android), or use ⬇ .MID below.';return;}
@@ -434,7 +454,7 @@ $('midiBtn').onclick=async()=>{
     const acc=await navigator.requestMIDIAccess();
     const fill=()=>{const prev=sel.value;sel.innerHTML='';for(const o of acc.outputs.values())sel.add(new Option(o.name,o.id));
       if(acc.outputs.has(prev))sel.value=prev;sel.disabled=!sel.options.length;midiOut=acc.outputs.get(sel.value)||null;
-      st.textContent=midiOut?'✅ Connected: '+midiOut.name+' (ch 1: notes, pitch bend, CC1)':'No MIDI outputs found. Create a virtual port (IAC / loopMIDI) and it will appear here.';
+      st.textContent=midiOut?'✅ Connected: '+midiOut.name+' (ch 1: notes, pitch bend, CC1 · ch 2: held notes)':'No MIDI outputs found. Create a virtual port (IAC / loopMIDI) and it will appear here.';
       $('midiBtn').classList.toggle('on',!!midiOut);lastPb=lastCc=-1;};
     fill();acc.onstatechange=fill;sel.onchange=fill;
   }catch(e){st.textContent='MIDI access blocked: '+e.message;}
@@ -445,8 +465,10 @@ $('recBtn').onclick=()=>{
   initAudio();ac.resume();
   if(!rec){recL=[];recR=[];recEvents=[];recStart=ac.currentTime;recBpm=S.bpm;rec=true;
     if(G.note!=null)recEvents.push({t:0,on:true,note:G.note,vel:100});
+    if(held.on){holdStartMsgs().forEach(msg=>recEvents.push({t:0,msg}));recEvents.push({t:0,on:true,note:held.base,vel:100,ch:1});} // started mid-hold
     $('recStatus').textContent='● Recording… tap again to stop.';}
-  else{if(G.note!=null)recEvents.push({t:ac.currentTime-recStart,on:false,note:G.note,vel:0});flushHarpOffs();rec=false;
+  else{if(G.note!=null)recEvents.push({t:ac.currentTime-recStart,on:false,note:G.note,vel:0});flushHarpOffs();
+    if(held.on)recEvents.push({t:ac.currentTime-recStart,on:false,note:held.base,vel:0,ch:1});rec=false; // stopped mid-hold: no stuck note in the file
     wavBlob=new Blob([encodeWav(recL,recR,ac.sampleRate)],{type:'audio/wav'});
     midBlob=new Blob([buildMidi(recEvents,recBpm)],{type:'audio/midi'});
     const secs=recL.reduce((a,c)=>a+c.length,0)/ac.sampleRate,notes=recEvents.filter(e=>e.on).length;
@@ -556,7 +578,7 @@ function harpHands(vis,now){
   if(p.length>=2){const m=s=>({x:s.feat.px/W,y:s.feat.py/H});handDraft={a:m(p[0]),b:m(p[1])};preview(handDraft.a,handDraft.b);}
   else if(handDraft){const s=addString(handDraft.a,handDraft.b);handDraft=null;preview(null);
     if(s)s.hitT=performance.now()+250;} // grace: the releasing fingers sit on the new string's ends, don't self-pluck
-  $('rSrc').textContent=handDraft?'✋✋ drawing':vis.length?'✋':'–';
+  $('rSrc').textContent=handDraft?'✋✋ holding':vis.length?'✋':'–';
 }
 
 /* ---------- touch / mouse strings ---------- */
@@ -564,20 +586,25 @@ let T=null;
 const pt=e=>{const r=cv.getBoundingClientRect();return {x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};};
 cv.addEventListener('pointerdown',e=>{
   if(!ac||T)return;cv.setPointerCapture(e.pointerId);const p=pt(e);
-  if(mode==='harp'){T={id:e.pointerId,start:p,prev:p,pt:e.timeStamp,hit:false};G.touch=p;$('rSrc').textContent='👆 touch';return;}
+  if(mode==='harp'){T={id:e.pointerId,start:p,prev:p,pt:e.timeStamp,t0:e.timeStamp,hit:false};G.touch=p;$('rSrc').textContent='👆 touch';return;}
   if(G.src==='hand')releaseHand();
   T={id:e.pointerId,x0:p.x};G.src='touch';G.touch=p;G.open=p.x;G.bend=0;G.idx=null;
   updateMod();play(pickIdx(1-p.y),ac.currentTime);$('rSrc').textContent='👆 touch';
 });
 cv.addEventListener('pointermove',e=>{
   if(!T||e.pointerId!==T.id)return;const p=pt(e);G.touch=p;
-  if(mode==='harp'){ // swipe across strings plucks them; a drag that never crosses one previews a new string
-    if(sweep(T.prev,p,(e.timeStamp-T.pt)/1000))T.hit=true;T.prev=p;T.pt=e.timeStamp;preview(T.hit?null:T.start,p);return;}
+  if(mode==='harp'){ // swipe across strings plucks them; a drag that never crosses one holds a gliding note and draws a new string
+    if(sweep(T.prev,p,(e.timeStamp-T.pt)/1000))T.hit=true;T.prev=p;T.pt=e.timeStamp;
+    const gated=T.hit||e.timeStamp-T.t0<120;preview(gated?null:T.start,p); // 120 ms gate: a fast swipe reaches its first string before the held note sounds
+    // a fast drag can stop moving inside the gate (no more pointermoves): start the hold once it has rested 50 ms past the gate
+    clearTimeout(T.gate);if(gated&&!T.hit){const t=T;t.gate=setTimeout(()=>{
+      if(T===t&&!t.hit&&nlen(t.start,t.prev)>=LEN_MIN*.75){preview(t.start,t.prev);$('rSrc').textContent='👆 holding';}},Math.max(120-(e.timeStamp-t.t0),50));}
+    $('rSrc').textContent=held.on?'👆 holding':'👆 touch';return;}
   G.open=p.x;G.bend=clamp((p.x-T.x0)*3,-1,1);
   const idx=pickIdx(1-p.y);if(idx!==G.idx)play(idx,Math.max(ac.currentTime,lead.onT));updateMod();
 });
 const up=e=>{if(!T||e.pointerId!==T.id)return;
-  if(mode==='harp'){if(!T.hit&&e.type==='pointerup')addString(T.start,T.prev);
+  if(mode==='harp'){clearTimeout(T.gate);if(!T.hit&&e.type==='pointerup')addString(T.start,T.prev);
     T=null;G.touch=null;preview(null);$('rSrc').textContent='–';return;}
   T=null;G.touch=null;G.bend=0;G.src=null;leadOff();updateMod();$('rSrc').textContent='–';};
 cv.addEventListener('pointerup',up);cv.addEventListener('pointercancel',up);
@@ -589,10 +616,11 @@ function ring(p,r,c,w){g2.strokeStyle=c;g2.lineWidth=w;g2.beginPath();g2.arc(p.x
 // draw guide: white line + one tick per scale step of length + snapped note name
 function ruler(a,b,k){
   const W=cv.width,H=cv.height,A={x:a.x*W,y:a.y*H},B={x:b.x*W,y:b.y*H},L=Math.hypot(B.x-A.x,B.y-A.y)||1,ux=(B.x-A.x)/L,uy=(B.y-A.y)/L;
+  if(held.on){g2.save();g2.shadowBlur=(18+8*Math.sin(performance.now()/90))*k;g2.shadowColor='#ffd23f';line(A,B,'#ffd23f',6*k);g2.restore();} // held note glow
   line(A,B,'rgba(255,255,255,.9)',2*k);ring(A,7*k,'#fff',2*k);ring(B,7*k,'#fff',2*k);
   const step=(LEN_MAX-LEN_MIN)/(nStrings()-1)*diag();
   for(let d=step;d<L;d+=step){const x=A.x+ux*d,y=A.y+uy*d;line({x:x-uy*6*k,y:y+ux*6*k},{x:x+uy*6*k,y:y-ux*6*k},'rgba(255,255,255,.8)',1.5*k);}
-  g2.fillStyle='#fff';g2.fillText(noteName(noteFor(Math.round(lenToPos(nlen(a,b),nStrings())))),(A.x+B.x)/2+10*k,(A.y+B.y)/2-10*k);
+  g2.fillStyle='#fff';g2.fillText(noteName(noteFor(Math.round(lenToPos(nlen(a,b),nStrings()))))+(held.on?' ♪ holding':''),(A.x+B.x)/2+10*k,(A.y+B.y)/2-10*k);
 }
 let lastDraw=performance.now();
 function drawHarp(W,H,now,k){
@@ -647,6 +675,7 @@ draw();
 // read-only test hook (e2e + manual checks)
 window.__air={get mode(){return mode;},get strings(){return strings.map(s=>({a:s.a,b:s.b,note:noteFor(s.idx)}));},
   get plucks(){return pluckCount;},get voices(){return voices.length;},
+  get hold(){return {active:held.on,midi:held.m,base:held.base,pb:held.pb,freq:ac?N.bow[2].frequency.value:0,gain:ac?N.prevG.gain.value:0};},
   get tracker(){return {loaded:!!lmk,tracking,delegate,hands:handsPx.length,readout:$('rTrk').textContent,status:$('camStatus').textContent};}};
 
 $('startBtn').onclick=()=>{$('startBtn').remove();initAudio();ac.resume();if(!playing)togglePlay();startCamera();};
