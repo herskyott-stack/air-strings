@@ -119,6 +119,17 @@ details ol{padding-left:20px;font-size:14px;color:#c3cbdc}details li{margin:4px 
   </ol></details>
 </section>
 </main>
+<nav id="family" aria-label="More from Jake Hersky"><b>More from Jake Hersky</b><div><a href="https://hersky.info/?ref=airstrings" target="_blank" rel="noopener">HERSKY</a><a href="https://beatmasterdj.ca/?ref=airstrings" target="_blank" rel="noopener">Beatmaster DJ</a><a href="https://thecapitaltea.ca/?ref=airstrings" target="_blank" rel="noopener">BASSMENT 613</a><a href="https://hersky.info/examples/commandwell?ref=airstrings" target="_blank" rel="noopener">CommandWell</a><a href="https://hersky.info/examples/lumument?ref=airstrings" target="_blank" rel="noopener">LUMUMENT</a><a href="https://hersky.info/web-design?ref=airstrings" target="_blank" rel="noopener">Web Design</a><a href="https://hersky.info/vj?ref=airstrings" target="_blank" rel="noopener">Logo Pulse VJ</a><a href="https://hersky.info/games/index.html?ref=airstrings" target="_blank" rel="noopener">HERSKY Games</a></div></nav>
+<style>#family{max-width:900px;margin:0 auto;padding:12px 16px 28px;font-size:14px;opacity:.85}#family div{display:flex;flex-wrap:wrap;gap:0 18px}#family a{color:inherit;display:inline-flex;align-items:center;min-height:44px;text-underline-offset:4px}</style>
+<script>
+/* hersky.info owns this list (src/lib/ecosystem.ts there). The links above stay if it can't be reached. */
+fetch("https://hersky.info/api/public/ecosystem",{credentials:"omit"}).then(function(r){return r.ok?r.json():null}).then(function(d){
+  var l=((d&&d.sites)||[]).filter(function(s){return s&&s.id!=="airstrings"&&typeof s.name==="string"&&/^https:\/\//.test(s.url)});
+  if(!l.length)return;
+  document.querySelector("#family div").replaceChildren.apply(document.querySelector("#family div"),l.map(function(s){
+    var a=document.createElement("a"),u=new URL(s.url);u.searchParams.set("ref","airstrings");a.href=u.href;a.target="_blank";a.rel="noopener";a.textContent=s.name;return a}));
+}).catch(function(){});
+</script>
 
 <!-- core: pure logic (no DOM) — unit-tested by test.mjs -->
 <script id="core">
